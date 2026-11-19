@@ -54,6 +54,10 @@
 #include <asm/efi.h>
 #include <asm/xen/hypervisor.h>
 #include <asm/mmu_context.h>
+#include <linux/arm-smccc.h>
+#include <linux/io.h>
+#include <asm/early_ioremap.h>
+#include <uapi/linux/psci.h>
 
 static int num_standard_resources;
 static struct resource *standard_resources;
@@ -278,6 +282,45 @@ u64 cpu_logical_map(unsigned int cpu)
 	return __cpu_logical_map[cpu];
 }
 
+/*
+ * Bring-up probe for boards without a UART or pstore (Pixel 5):
+ * pixel5.reset_at=N reboots into the bootloader (fastboot) when the boot
+ * reaches stage N, the way the downstream kernel does for "reboot
+ * bootloader": cookie 0x77665500 in the IMEM restart_reason word
+ * (live DT: imem@146ab000 + 0x65c), then PSCI SYSTEM_RESET.
+ * 1: early params parsed, 2: end of setup_arch, 3: mm_core_init done,
+ * 4: rest_init, 5: before initcalls, 6: initcalls done,
+ * 7: about to run the initramfs init. 1000+K: before initcall K of
+ * do_basic_setup() (K counts from __initcall0_start, see System.map).
+ */
+#define PIXEL5_RESTART_REASON	0x146ab65c
+#define PIXEL5_BOOTLOADER	0x77665500
+
+static int pixel5_reset_at;
+
+static int __init pixel5_reset_at_setup(char *s)
+{
+	return kstrtoint(s, 0, &pixel5_reset_at);
+}
+early_param("pixel5.reset_at", pixel5_reset_at_setup);
+
+void pixel5_stage(int n)
+{
+	struct arm_smccc_res res;
+	void __iomem *r;
+
+	if (pixel5_reset_at != n)
+		return;
+	/* stages 1-2 run before the vmalloc area exists */
+	r = n <= 2 ? early_ioremap(PIXEL5_RESTART_REASON, 4)
+		   : ioremap(PIXEL5_RESTART_REASON, 4);
+	if (r) {
+		writel_relaxed(PIXEL5_BOOTLOADER, r);
+		dsb(sy);
+	}
+	arm_smccc_smc(PSCI_0_2_FN_SYSTEM_RESET, 0, 0, 0, 0, 0, 0, 0, &res);
+}
+
 void __init __no_sanitize_address setup_arch(char **cmdline_p)
 {
 	setup_initial_init_mm(_text, _etext, _edata, _end);
@@ -297,6 +340,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	 */
 	jump_label_init();
 	parse_early_param();
+	pixel5_stage(1);
 
 	dynamic_scs_init();
 
@@ -373,6 +417,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 			"This indicates a broken bootloader or old kernel\n",
 			boot_args[1], boot_args[2], boot_args[3]);
 	}
+	pixel5_stage(2);
 }
 
 static inline bool cpu_can_disable(unsigned int cpu)
