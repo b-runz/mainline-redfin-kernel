@@ -281,6 +281,8 @@ struct rt5514_priv {
 	int pll_out;
 	int dsp_enabled;
 	unsigned int pll3_cal_value;
+	bool dsp_i2s;		/* RT5514P DSP produces the I2S stream */
+	struct gpio_desc *reset;	/* optional, active low */
 };
 
 #endif /* __RT5514_H__ */
