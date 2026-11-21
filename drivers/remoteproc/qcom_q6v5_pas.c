@@ -11,6 +11,7 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/firmware.h>
+#include <linux/interconnect.h>
 #include <linux/interrupt.h>
 #include <linux/iommu.h>
 #include <linux/kernel.h>
@@ -94,6 +95,7 @@ struct qcom_pas {
 
 	struct clk *xo;
 	struct clk *aggre2_clk;
+	struct icc_path *path;	/* optional proxy bus vote while booting */
 
 	struct regulator *cx_supply;
 	struct regulator *px_supply;
@@ -318,9 +320,13 @@ static int qcom_pas_start(struct rproc *rproc)
 	if (ret < 0)
 		goto disable_irqs;
 
-	ret = clk_prepare_enable(pas->xo);
+	ret = icc_set_bw(pas->path, 0, 1);
 	if (ret)
 		goto disable_proxy_pds;
+
+	ret = clk_prepare_enable(pas->xo);
+	if (ret)
+		goto disable_icc;
 
 	ret = clk_prepare_enable(pas->aggre2_clk);
 	if (ret)
@@ -405,6 +411,8 @@ disable_aggre2_clk:
 	clk_disable_unprepare(pas->aggre2_clk);
 disable_xo_clk:
 	clk_disable_unprepare(pas->xo);
+disable_icc:
+	icc_set_bw(pas->path, 0, 0);
 disable_proxy_pds:
 	qcom_pas_pds_disable(pas, pas->proxy_pds, pas->proxy_pd_count);
 disable_irqs:
@@ -426,6 +434,7 @@ static void qcom_pas_handover(struct qcom_q6v5 *q6v5)
 		regulator_disable(pas->cx_supply);
 	clk_disable_unprepare(pas->aggre2_clk);
 	clk_disable_unprepare(pas->xo);
+	icc_set_bw(pas->path, 0, 0);
 	qcom_pas_pds_disable(pas, pas->proxy_pds, pas->proxy_pd_count);
 }
 
@@ -989,6 +998,13 @@ static int qcom_pas_probe(struct platform_device *pdev)
 	ret = qcom_pas_init_regulator(pas);
 	if (ret)
 		goto unassign_mem;
+
+	pas->path = devm_of_icc_get(&pdev->dev, NULL);
+	if (IS_ERR(pas->path)) {
+		ret = dev_err_probe(&pdev->dev, PTR_ERR(pas->path),
+				    "failed to get interconnect path\n");
+		goto unassign_mem;
+	}
 
 	ret = qcom_pas_pds_attach(&pdev->dev, pas->proxy_pds, desc->proxy_pd_names);
 	if (ret < 0)
