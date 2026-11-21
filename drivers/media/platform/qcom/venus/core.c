@@ -1055,6 +1055,52 @@ static const struct venus_resources sc7180_res = {
 	.enc_nodename = "video-encoder",
 };
 
+/*
+ * SM7250 ("lito"): IRIS1 core, 2 VPP pipes, VIDEO.IR.1.2 firmware. IRIS1
+ * keeps the pre-V6 register layout, so it is driven like AR50 here.
+ * Values from the downstream lito-vidc.dtsi (SKU 0 clock rates, the
+ * non-secure context bank's address pool for cp_size).
+ *
+ * Decoder only: the IRIS1 encoder pre-processes every input frame (VPSS)
+ * on the CVP core (MVS1). Without MVS1 the first frame never completes;
+ * with MVS1 powered the SoC hangs while the firmware sets up the CVP DMA.
+ */
+static const struct freq_tbl sm7250_freq_table[] = {
+	{ 0, 365000000 },
+	{ 0, 338000000 },
+	{ 0, 240000000 },
+};
+
+static const struct venus_resources sm7250_res = {
+	.freq_tbl = sm7250_freq_table,
+	.freq_tbl_size = ARRAY_SIZE(sm7250_freq_table),
+	.bw_tbl_enc = sc7180_bw_table_enc,
+	.bw_tbl_enc_size = ARRAY_SIZE(sc7180_bw_table_enc),
+	.bw_tbl_dec = sc7180_bw_table_dec,
+	.bw_tbl_dec_size = ARRAY_SIZE(sc7180_bw_table_dec),
+	.clks = { "core", "iface", "bus", "gcc_axi" },
+	.clks_num = 4,
+	.vcodec0_clks = { "vcodec0_core", "vcodec0_bus" },
+	.vcodec_clks_num = 2,
+	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0" },
+	.vcodec_pmdomains_num = 2,
+	.opp_pmdomain = (const char *[]) { "cx" },
+	.opp_pmdomain_num = 1,
+	.vcodec_num = 1,
+	.hfi_version = HFI_VERSION_4XX,
+	.vpu_version = VPU_VERSION_AR50,
+	.vmem_id = VIDC_RESOURCE_NONE,
+	.vmem_size = 0,
+	.vmem_addr = 0,
+	.dma_mask = 0xe0000000 - 1,
+	.cp_start = 0,
+	.cp_size = 0x25800000,
+	.cp_nonpixel_start = 0x1000000,
+	.cp_nonpixel_size = 0x24800000,
+	.fwname = "venus.mdt",
+	.dec_nodename = "video-decoder",
+};
+
 #if (!IS_ENABLED(CONFIG_VIDEO_QCOM_IRIS))
 static const struct freq_tbl sm8250_freq_table[] = {
 	{ 0, 444000000 },
@@ -1239,6 +1285,7 @@ static const struct of_device_id venus_dt_match[] = {
 	{ .compatible = "qcom,qcm2290-venus", .data = &qcm2290_res, },
 #endif
 	{ .compatible = "qcom,sc7180-venus", .data = &sc7180_res, },
+	{ .compatible = "qcom,sm7250-venus", .data = &sm7250_res, },
 	{ .compatible = "qcom,sdm660-venus", .data = &sdm660_res, },
 	{ .compatible = "qcom,sdm845-venus", .data = &sdm845_res, },
 	{ .compatible = "qcom,sdm845-venus-v2", .data = &sdm845_res_v2, },
