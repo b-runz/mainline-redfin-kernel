@@ -434,6 +434,66 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
 	{ }
 };
 
+/*
+ * A master whose DT node names a VM in "qcom,iommu-vmid" (the secure stream IDs
+ * of a multimedia core, e.g. Venus' secure non-pixel bank) only gets a working
+ * context bank from the hypervisor if that VM can read every page of its page
+ * tables. Share each table page with it while it is in use, as the downstream
+ * arm_smmu_assign_table() does.
+ */
+static void *qcom_smmu_vmid_pgtable_alloc(void *cookie, size_t size, gfp_t gfp)
+{
+	struct arm_smmu_domain *smmu_domain = cookie;
+	struct qcom_scm_vmperm perms[] = {
+		{ .vmid = QCOM_SCM_VMID_HLOS, .perm = QCOM_SCM_PERM_RW },
+		{ .vmid = smmu_domain->secure_vmid, .perm = QCOM_SCM_PERM_READ },
+	};
+	u64 src = BIT(QCOM_SCM_VMID_HLOS);
+	void *pages;
+	int ret;
+
+	/* the SCM call may sleep */
+	if (!gfpflags_allow_blocking(gfp))
+		return NULL;
+
+	size = PAGE_ALIGN(size);
+	pages = alloc_pages_exact(size, gfp | __GFP_ZERO);
+	if (!pages)
+		return NULL;
+
+	ret = qcom_scm_assign_mem(virt_to_phys(pages), size, &src, perms,
+				  ARRAY_SIZE(perms));
+	if (ret) {
+		dev_err(smmu_domain->smmu->dev,
+			"cannot share a page table with VM %u: %d\n",
+			smmu_domain->secure_vmid, ret);
+		free_pages_exact(pages, size);
+		return NULL;
+	}
+
+	return pages;
+}
+
+static void qcom_smmu_vmid_pgtable_free(void *cookie, void *pages, size_t size)
+{
+	struct arm_smmu_domain *smmu_domain = cookie;
+	struct qcom_scm_vmperm perm = {
+		.vmid = QCOM_SCM_VMID_HLOS, .perm = QCOM_SCM_PERM_RWX,
+	};
+	u64 src = BIT(QCOM_SCM_VMID_HLOS) | BIT(smmu_domain->secure_vmid);
+
+	size = PAGE_ALIGN(size);
+	if (qcom_scm_assign_mem(virt_to_phys(pages), size, &src, &perm, 1)) {
+		/* still shared with the other VM: never reuse it */
+		dev_err(smmu_domain->smmu->dev,
+			"leaking a page table shared with VM %u\n",
+			smmu_domain->secure_vmid);
+		return;
+	}
+
+	free_pages_exact(pages, size);
+}
+
 static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 		struct io_pgtable_cfg *pgtbl_cfg, struct device *dev)
 {
@@ -441,8 +501,15 @@ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 	struct qcom_smmu *qsmmu = to_qcom_smmu(smmu);
 	const struct of_device_id *client_match;
 	int cbndx = smmu_domain->cfg.cbndx;
+	u32 vmid;
 
 	smmu_domain->cfg.flush_walk_prefer_tlbiasid = true;
+
+	if (dev && !of_property_read_u32(dev->of_node, "qcom,iommu-vmid", &vmid)) {
+		smmu_domain->secure_vmid = vmid;
+		pgtbl_cfg->alloc = qcom_smmu_vmid_pgtable_alloc;
+		pgtbl_cfg->free = qcom_smmu_vmid_pgtable_free;
+	}
 
 	client_match = qsmmu->data->client_match;
 
