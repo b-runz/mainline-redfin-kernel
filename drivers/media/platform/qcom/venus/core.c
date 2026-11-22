@@ -536,6 +536,8 @@ static int venus_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_core_deinit;
 
+	venus_secnp_init(core);
+
 	if (core->res->dec_nodename || core->res->enc_nodename) {
 		ret = venus_add_dynamic_nodes(core);
 		if (ret)
@@ -569,6 +571,7 @@ err_of_depopulate:
 err_remove_dynamic_nodes:
 	venus_remove_dynamic_nodes(core);
 err_core_deinit:
+	venus_secnp_deinit(core);
 	hfi_core_deinit(core, false);
 err_venus_shutdown:
 	venus_shutdown(core);
@@ -606,6 +609,7 @@ static void venus_remove(struct platform_device *pdev)
 	venus_shutdown(core);
 	of_platform_depopulate(dev);
 
+	venus_secnp_deinit(core);
 	venus_firmware_deinit(core);
 
 	venus_remove_dynamic_nodes(core);
@@ -1061,9 +1065,9 @@ static const struct venus_resources sc7180_res = {
  * Values from the downstream lito-vidc.dtsi (SKU 0 clock rates, the
  * non-secure context bank's address pool for cp_size).
  *
- * Decoder only: the IRIS1 encoder pre-processes every input frame (VPSS)
- * on the CVP core (MVS1). Without MVS1 the first frame never completes;
- * with MVS1 powered the SoC hangs while the firmware sets up the CVP DMA.
+ * The encoder pre-processes every input frame (VPSS) on the CVP core
+ * (vcodec1, MVS1), which reads the session's INTERNAL_PERSIST buffer through
+ * the secure non-pixel stream ID: see venus_secnp_init().
  */
 static const struct freq_tbl sm7250_freq_table[] = {
 	{ 0, 365000000 },
@@ -1081,12 +1085,14 @@ static const struct venus_resources sm7250_res = {
 	.clks = { "core", "iface", "bus", "gcc_axi" },
 	.clks_num = 4,
 	.vcodec0_clks = { "vcodec0_core", "vcodec0_bus" },
+	.vcodec1_clks = { "vcodec1_core", "vcodec1_bus" },
 	.vcodec_clks_num = 2,
-	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0" },
-	.vcodec_pmdomains_num = 2,
+	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0", "vcodec1" },
+	.vcodec_pmdomains_num = 3,
 	.opp_pmdomain = (const char *[]) { "cx" },
 	.opp_pmdomain_num = 1,
 	.vcodec_num = 1,
+	.vcodec1_with_vcodec0 = true,
 	.hfi_version = HFI_VERSION_4XX,
 	.vpu_version = VPU_VERSION_AR50,
 	.vmem_id = VIDC_RESOURCE_NONE,
@@ -1099,6 +1105,7 @@ static const struct venus_resources sm7250_res = {
 	.cp_nonpixel_size = 0x24800000,
 	.fwname = "venus.mdt",
 	.dec_nodename = "video-decoder",
+	.enc_nodename = "video-encoder",
 };
 
 #if (!IS_ENABLED(CONFIG_VIDEO_QCOM_IRIS))

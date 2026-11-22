@@ -9,6 +9,7 @@
 
 #include <linux/bitops.h>
 #include <linux/dma-mapping.h>
+#include <linux/genalloc.h>
 #include <linux/list.h>
 #include <media/videobuf2-v4l2.h>
 #include <media/v4l2-ctrls.h>
@@ -111,6 +112,11 @@ struct venus_resources {
 	const char *enc_nodename;
 	const char *dec_nodename;
 	const struct firmware_version *min_fw;
+	/*
+	 * IRIS1: the encoder pre-processes input (VPSS) on the CVP core, which
+	 * is vcodec1: power it whenever vcodec0 is powered.
+	 */
+	bool vcodec1_with_vcodec0;
 };
 
 enum venus_fmt {
@@ -229,6 +235,20 @@ struct venus_core {
 		phys_addr_t mem_phys;
 		size_t mem_size;
 	} fw;
+	/*
+	 * Secure non-pixel context bank (IRIS1): the encoder's CVP core reads
+	 * INTERNAL_PERSIST through it. Memory owned by @vmid, mapped once at
+	 * @iova; @pool hands out pieces of it.
+	 */
+	struct venus_secnp {
+		struct device *dev;
+		struct iommu_domain *iommu_domain;
+		struct gen_pool *pool;
+		phys_addr_t phys;
+		size_t size;
+		dma_addr_t iova;
+		u32 vmid;
+	} secnp;
 	struct mutex lock;
 	struct list_head instances;
 	atomic_t insts_count;

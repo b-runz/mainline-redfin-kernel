@@ -593,6 +593,9 @@ static int poweroff_coreid(struct venus_core *core, unsigned int coreid_mask)
 {
 	int ret;
 
+	if (core->res->vcodec1_with_vcodec0 && (coreid_mask & VIDC_CORE_ID_1))
+		coreid_mask |= VIDC_CORE_ID_2;
+
 	if (coreid_mask & VIDC_CORE_ID_1) {
 		ret = vcodec_control_v4(core, VIDC_CORE_ID_1, true);
 		if (ret)
@@ -635,6 +638,9 @@ static int poweroff_coreid(struct venus_core *core, unsigned int coreid_mask)
 static int poweron_coreid(struct venus_core *core, unsigned int coreid_mask)
 {
 	int ret;
+
+	if (core->res->vcodec1_with_vcodec0 && (coreid_mask & VIDC_CORE_ID_1))
+		coreid_mask |= VIDC_CORE_ID_2;
 
 	if (coreid_mask & VIDC_CORE_ID_1) {
 		ret = pm_runtime_get_sync(core->pmdomains->pd_devs[1]);

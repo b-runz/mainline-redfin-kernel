@@ -1565,6 +1565,12 @@ static int venc_probe(struct platform_device *pdev)
 	if (!core)
 		return -EINVAL;
 
+	/* without it the first encoded frame freezes the SoC */
+	if (core->res->vcodec1_with_vcodec0 && !core->secnp.pool) {
+		dev_err(dev, "no secure non-pixel bank: encoder disabled\n");
+		return -ENODEV;
+	}
+
 	platform_set_drvdata(pdev, core);
 
 	if (core->pm_ops->venc_get) {
