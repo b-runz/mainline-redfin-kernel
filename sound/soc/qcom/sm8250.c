@@ -4,6 +4,7 @@
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/pinctrl/consumer.h>
 #include <sound/cs35l41.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
@@ -54,7 +55,30 @@ struct sm8250_snd_data {
 	struct snd_soc_jack dp_jack;
 	bool jack_setup;
 	unsigned int tdm_clk_count[TDM_INTERFACES];
+	unsigned int tdm_users;
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *pins_default;
+	struct pinctrl_state *pins_sleep;
 };
+
+/*
+ * TDM pins (Pixel 5): "default" while any TDM bit clock runs, "sleep"
+ * otherwise, as downstream kona.c does. Switching states writes the pin
+ * registers on every stream; the speaker TDM pins are LPASS LPI pins,
+ * which an ADSP restart resets, so this also restores them.
+ */
+static void sm8250_tdm_pins(struct sm8250_snd_data *data, bool active)
+{
+	struct pinctrl_state *st = active ? data->pins_default : data->pins_sleep;
+	int ret;
+
+	if (!data->pins_sleep)
+		return;
+	ret = pinctrl_select_state(data->pinctrl, st);
+	if (ret)
+		dev_err(data->card->dev, "TDM pins %s: %d\n",
+			active ? "default" : "sleep", ret);
+}
 
 static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
 {
@@ -130,11 +154,16 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		if (data->tdm_clk_count[iface]++)
 			return 0;
 
+		if (!data->tdm_users++)
+			sm8250_tdm_pins(data, true);
 		ret = snd_soc_dai_set_sysclk(cpu_dai,
 				Q6AFE_LPASS_CLK_ID_PRI_TDM_IBIT + 2 * iface,
 				TDM_BCLK_RATE, SND_SOC_CLOCK_OUT);
-		if (ret)
+		if (ret) {
 			data->tdm_clk_count[iface]--;
+			if (!--data->tdm_users)
+				sm8250_tdm_pins(data, false);
+		}
 		return ret;
 	}
 
@@ -211,10 +240,13 @@ static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
 	if (sm8250_is_tdm(cpu_dai->id)) {
 		unsigned int iface = sm8250_tdm_interface(cpu_dai->id);
 
-		if (data->tdm_clk_count[iface] && !--data->tdm_clk_count[iface])
+		if (data->tdm_clk_count[iface] && !--data->tdm_clk_count[iface]) {
 			snd_soc_dai_set_sysclk(cpu_dai,
 				Q6AFE_LPASS_CLK_ID_PRI_TDM_IBIT + 2 * iface,
 				0, SND_SOC_CLOCK_OUT);
+			if (data->tdm_users && !--data->tdm_users)
+				sm8250_tdm_pins(data, false);
+		}
 		return;
 	}
 
@@ -382,7 +414,23 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 
 	card->driver_name = of_device_get_match_data(dev);
 	sm8250_add_be_ops(card);
-	return devm_snd_soc_register_card(dev, card);
+	data->card = card;
+
+	/* Optional "sleep" pin state: TDM pins idle until a stream starts */
+	data->pinctrl = devm_pinctrl_get(dev);
+	if (!IS_ERR(data->pinctrl)) {
+		data->pins_default = pinctrl_lookup_state(data->pinctrl,
+							  PINCTRL_STATE_DEFAULT);
+		data->pins_sleep = pinctrl_lookup_state(data->pinctrl,
+							PINCTRL_STATE_SLEEP);
+		if (IS_ERR(data->pins_default) || IS_ERR(data->pins_sleep))
+			data->pins_sleep = NULL;
+	}
+
+	ret = devm_snd_soc_register_card(dev, card);
+	if (!ret)
+		sm8250_tdm_pins(data, false);
+	return ret;
 }
 
 static const struct of_device_id snd_sm8250_dt_match[] = {
