@@ -271,6 +271,8 @@ struct fastrpc_invoke_ctx {
 	bool is_work_done;
 	/* process updates poll memory instead of glink response */
 	bool is_polled;
+	/* user invoke interrupted (-ERESTARTSYS), still pending on the DSP */
+	bool is_interrupted;
 	struct kref refcount;
 	struct list_head node; /* list of ctxs */
 	struct completion work;
@@ -1350,6 +1352,35 @@ static int fastrpc_wait_for_completion(struct fastrpc_invoke_ctx *ctx,
 	return fastrpc_wait_for_response(ctx, kernel);
 }
 
+/*
+ * A user invoke interrupted by a signal or by the freezer returns
+ * -ERESTARTSYS and keeps its context, which is still pending on the DSP.
+ * When the same thread restarts the same call, wait for that context again
+ * instead of sending the DSP a second message, as downstream adsprpc does
+ * (context_restore_interrupted). The restarted call passes the same user
+ * arguments; only the kernel copy of them is new.
+ */
+static struct fastrpc_invoke_ctx *
+fastrpc_context_restore_interrupted(struct fastrpc_user *fl, u32 handle,
+				    u32 sc, struct fastrpc_invoke_args *args)
+{
+	struct fastrpc_invoke_ctx *ctx, *found = NULL;
+
+	spin_lock(&fl->lock);
+	list_for_each_entry(ctx, &fl->pending, node) {
+		if (ctx->is_interrupted && ctx->pid == current->pid &&
+		    ctx->sc == sc && ctx->msg.handle == handle) {
+			ctx->is_interrupted = false;
+			ctx->args = args;
+			found = ctx;
+			break;
+		}
+	}
+	spin_unlock(&fl->lock);
+
+	return found;
+}
+
 static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 				   u32 handle, u32 sc,
 				   struct fastrpc_invoke_args *args)
@@ -1368,6 +1399,12 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 	if (handle == FASTRPC_INIT_HANDLE && !kernel) {
 		dev_warn_ratelimited(fl->sctx->dev, "user app trying to send a kernel RPC message (%d)\n",  handle);
 		return -EPERM;
+	}
+
+	if (!kernel) {
+		ctx = fastrpc_context_restore_interrupted(fl, handle, sc, args);
+		if (ctx)
+			goto wait;
 	}
 
 	ctx = fastrpc_context_alloc(fl, kernel, sc, args);
@@ -1392,6 +1429,7 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 	if (handle > FASTRPC_MAX_STATIC_HANDLE && fl->pd == USER_PD && fl->poll_mode)
 		ctx->is_polled = true;
 
+wait:
 	err = fastrpc_wait_for_completion(ctx, kernel);
 	if (err)
 		goto bail;
@@ -1419,6 +1457,7 @@ bail:
 
 	if (err == -ERESTARTSYS) {
 		spin_lock(&fl->lock);
+		ctx->is_interrupted = true;
 		list_for_each_entry_safe(buf, b, &fl->mmaps, node) {
 			list_del(&buf->node);
 			list_add_tail(&buf->node, &fl->cctx->invoke_interrupted_mmaps);
