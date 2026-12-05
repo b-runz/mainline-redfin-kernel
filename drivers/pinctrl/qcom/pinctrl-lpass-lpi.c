@@ -37,6 +37,7 @@ struct lpi_pinctrl {
 	struct mutex lock;
 	DECLARE_BITMAP(ever_gpio, MAX_NR_GPIO);
 	const struct lpi_pinctrl_variant_data *data;
+	struct clk_bulk_data clks[2];
 };
 
 static void __iomem *lpi_gpio_reg(struct lpi_pinctrl *state,
@@ -610,6 +611,46 @@ void lpi_pinctrl_remove(struct platform_device *pdev)
 		pinctrl_generic_remove_group(pctrl->ctrl, i);
 }
 EXPORT_SYMBOL_GPL(lpi_pinctrl_remove);
+
+/*
+ * Runtime PM that looks the clocks up on every resume. The LPI clocks
+ * ("core", "audio") are q6afe votes served by the ADSP. When the ADSP
+ * restarts, the q6afe clock provider is destroyed and created again, but
+ * this device stays bound (its device link goes to the remoteproc), so
+ * clocks taken at probe would point at the old provider: enabling them
+ * fails quietly and the next register access hangs the bus. A fresh
+ * lookup gets the new provider, or -EPROBE_DEFER while the ADSP is down,
+ * which fails the access instead.
+ */
+int lpi_pinctrl_runtime_resume(struct device *dev)
+{
+	struct lpi_pinctrl *pctrl = dev_get_drvdata(dev);
+	int ret;
+
+	pctrl->clks[0].id = "core";
+	pctrl->clks[1].id = "audio";
+	ret = clk_bulk_get(dev, ARRAY_SIZE(pctrl->clks), pctrl->clks);
+	if (ret)
+		return ret;
+
+	ret = clk_bulk_prepare_enable(ARRAY_SIZE(pctrl->clks), pctrl->clks);
+	if (ret)
+		clk_bulk_put(ARRAY_SIZE(pctrl->clks), pctrl->clks);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(lpi_pinctrl_runtime_resume);
+
+int lpi_pinctrl_runtime_suspend(struct device *dev)
+{
+	struct lpi_pinctrl *pctrl = dev_get_drvdata(dev);
+
+	clk_bulk_disable_unprepare(ARRAY_SIZE(pctrl->clks), pctrl->clks);
+	clk_bulk_put(ARRAY_SIZE(pctrl->clks), pctrl->clks);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(lpi_pinctrl_runtime_suspend);
 
 MODULE_DESCRIPTION("QTI LPI GPIO pin control driver");
 MODULE_LICENSE("GPL");
